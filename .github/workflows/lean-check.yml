@@ -1,0 +1,108 @@
+name: Lean Check
+
+on:
+  push:
+    paths:
+      - "**.lean"
+      - "lean-toolchain"
+      - "lakefile.toml"
+      - "lake-manifest.json"
+      - ".github/workflows/lean-check.yml"
+  pull_request:
+    paths:
+      - "**.lean"
+      - "lean-toolchain"
+      - "lakefile.toml"
+      - "lake-manifest.json"
+      - ".github/workflows/lean-check.yml"
+  workflow_dispatch: # tombol "Run workflow": cek semua file
+
+permissions:
+  contents: read
+
+env:
+  FAIL_ON_SORRY: "false" # ubah ke "true" jika sorry harus menggagalkan CI
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Cari file .lean yang perlu dicek
+        id: files
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          list="$RUNNER_TEMP/lean-files.txt"
+          mode=changed
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            mode=all
+          elif ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            mode=all # push pertama atau force push
+          elif ! git diff --quiet "$BASE" HEAD -- lean-toolchain lakefile.toml lake-manifest.json .github/workflows/lean-check.yml; then
+            mode=all # konfigurasi berubah
+          fi
+
+          if [ "$mode" = "all" ]; then
+            git -c core.quotePath=false ls-files -- '*.lean' ':(exclude)lakefile.lean' > "$list"
+          else
+            # --diff-filter=d: semua perubahan kecuali file yang dihapus
+            git -c core.quotePath=false diff --name-only --diff-filter=d "$BASE" HEAD -- '*.lean' ':(exclude)lakefile.lean' > "$list"
+          fi
+
+          echo "Mode: $mode"
+          cat "$list"
+          echo "count=$(wc -l < "$list")" >> "$GITHUB_OUTPUT"
+
+      - name: Siapkan Lean dan cache Mathlib
+        if: steps.files.outputs.count != '0'
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-mathlib-cache: true
+          use-github-cache: false
+
+      - name: Cek file Lean
+        if: steps.files.outputs.count != '0'
+        run: |
+          failed=0
+          re='\.lean:([0-9]+):([0-9]+): (error|warning)(\([^)]*\))?: ?(.*)$'
+          {
+            echo "| File | Hasil |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          while IFS= read -r f; do
+            echo "::group::$f"
+            if out=$(lake lean "$f" 2>&1 < /dev/null); then status=0; else status=$?; fi
+            printf '%s\n' "$out"
+            echo "::endgroup::"
+
+            # tampilkan error dan warning langsung di baris file
+            while IFS= read -r line; do
+              if [[ $line =~ $re ]]; then
+                echo "::${BASH_REMATCH[3]} file=$f,line=${BASH_REMATCH[1]},col=$((BASH_REMATCH[2] + 1))::${BASH_REMATCH[5]:-lihat log}"
+              fi
+            done <<< "$out"
+
+            if [ "$status" -ne 0 ]; then
+              result="❌ error"; failed=1
+            elif grep -qE 'declaration uses .sorry.' <<< "$out"; then
+              result="⚠️ masih ada sorry"
+              if [ "$FAIL_ON_SORRY" = "true" ]; then failed=1; fi
+            else
+              result="✅ lolos"
+            fi
+            echo "$f: $result"
+            echo "| \`$f\` | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/lean-files.txt"
+
+          exit "$failed"
