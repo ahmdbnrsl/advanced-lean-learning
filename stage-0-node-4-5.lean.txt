@@ -1,0 +1,24 @@
+#check Nat.zero_add
+theorem t1 (n : Nat) : 0 + n = n := by
+  exact Nat.zero_add n
+
+theorem t2 (a b : Nat) : a + b = b + a := by
+  induction b with
+  | zero => 
+    rw [Nat.zero_add]
+    exact Nat.add_zero a
+  | succ k ih =>
+    rw [Nat.add_succ, ih, Nat.succ_add]
+
+theorem t3 (a b c : Nat) (h₁ : a = b) (h₂ : b = c) : a = c := by
+  calc
+    a = b := by rw [h₁]
+    _ = c := by rw [h₂]
+
+theorem t4 (P Q : Prop) : P ∧ Q → Q ∧ P := by
+  intro ⟨hp, hq⟩
+  exact ⟨hq, hp⟩
+
+theorem t5 : ∃ n : Nat, n * n = 16 := by
+  refine ⟨4, ?_⟩
+  rw [Nat.mul_succ]
